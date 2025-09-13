@@ -1,0 +1,43 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Path Planning</title>
+    <script src="script.js" defer></script>
+    <style>
+        *{
+            box-sizing: border-box;
+            padding: 0;
+            margin: 0;
+        }
+        body {
+            min-height: 100dvh;
+            margin: 0;
+            font-family: Arial, sans-serif;
+            background: #f7f7f7;
+            overflow: hidden;
+        }
+        .container {
+            display: grid;
+            grid-template-columns: 1fr calc(100% - 1280px);
+            box-sizing: border-box;
+            height: 100dvh;
+        }
+        #logs {
+            border: 1px solid #000000;
+            height: 720px;
+            overflow-y: scroll;
+        }
+        #pathCanvas {
+            border: 1px solid #000000;
+        }
+        </style>
+</head>
+<body>
+    <div class="container">
+        <canvas id="pathCanvas"></canvas>
+        <div id="logs"></div>
+    </div>
+</body>
+</html>

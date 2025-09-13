@@ -1,0 +1,306 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Path Planning with RRT (Robot Movement)</title>
+<style>
+  body { background: #222; color: #ddd; font-family: sans-serif; }
+  #pathCanvas { border: 1px solid black; display: block; margin: 10px auto; background: lightgrey; }
+  #logs { max-height: 200px; overflow-y: auto; background: #111; padding: 5px; font-size: 12px; }
+</style>
+</head>
+<body>
+<canvas id="pathCanvas"></canvas>
+<div id="logs"></div>
+
+<script>
+const canvas = document.getElementById('pathCanvas');
+const ctx = canvas.getContext('2d');
+
+canvas.width = 1280;
+canvas.height = 720;
+
+let robot = { x: 50, y: 50, radius: 10, color: 'blue' };
+let goal = { x: 1000, y: 650, radius: 10, color: 'green' };
+let obstacles = [
+    { x: 200, y: 150, radius: 30, color: 'red' }
+];
+
+let path = [];
+let needsReplan = true; 
+let pathIndex = 0;
+const ROBOT_SPEED = 2; // pixels per frame
+
+// --- PARAMETERS ---
+const RRT_MAX_ITER = 1500;
+const RRT_STEP = 30;
+const RRT_GOAL_BIAS = 0.12;
+const SMOOTH_TRIES = 120;
+const SAFETY_MARGIN = 4;
+
+// Logging
+function log(message) {
+    const logDiv = document.getElementById('logs');
+    if (logDiv) {
+        const p = document.createElement('p');
+        p.textContent = message;
+        logDiv.insertBefore(p, logDiv.firstChild); 
+    }
+}
+
+// Drawing helpers
+function drawPath() {
+    if (path.length < 2) return;
+    ctx.strokeStyle = 'purple';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(path[0].x, path[0].y);
+    for (let i = 1; i < path.length; i++) {
+        ctx.lineTo(path[i].x, path[i].y);
+    }
+    ctx.stroke();
+}
+
+function drawCircle(circle, color) {
+    ctx.fillStyle = color;
+    ctx.beginPath();
+    ctx.arc(circle.x, circle.y, circle.radius, 0, Math.PI * 2);
+    ctx.fill();
+}
+
+// Draw inflated obstacles (low opacity keep-out zones)
+function drawInflatedObstacle(obstacle) {
+    const inflate = robot.radius + SAFETY_MARGIN;
+    ctx.fillStyle = "rgba(255,0,0,0.2)";
+    ctx.beginPath();
+    ctx.arc(obstacle.x, obstacle.y, obstacle.radius + inflate, 0, Math.PI * 2);
+    ctx.fill();
+}
+
+function clearCanvas() {
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    ctx.fillStyle = 'lightgrey';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+}
+
+// Mouse pos relative to canvas
+function getMousePos(e) {
+    const rect = canvas.getBoundingClientRect();
+    return { x: e.clientX - rect.left, y: e.clientY - rect.top };
+}
+
+// Mouse events -> trigger replanning
+canvas.addEventListener('mousemove', (e) => {
+    const pos = getMousePos(e);
+    obstacles[0].x = pos.x;
+    obstacles[0].y = pos.y;
+    needsReplan = true; 
+});
+
+canvas.addEventListener('click', (e) => {
+    const pos = getMousePos(e);
+    obstacles.push({ x: pos.x, y: pos.y, radius: 20, color: 'red' });
+    needsReplan = true; 
+});
+
+// Intersection check between segment and circle
+function checkIntersection(p1, p2, circle) {
+    let dx = p2.x - p1.x;
+    let dy = p2.y - p1.y;
+    let fx = p1.x - circle.x;
+    let fy = p1.y - circle.y;
+    let a = dx * dx + dy * dy;
+    let b = 2 * (fx * dx + fy * dy);
+    let c = (fx * fx + fy * fy) - circle.radius * circle.radius;
+    let discriminant = b * b - 4 * a * c;
+    if (discriminant >= 0) {
+        discriminant = Math.sqrt(discriminant);
+        let t1 = (-b - discriminant) / (2 * a);
+        let t2 = (-b + discriminant) / (2 * a);
+        if ((t1 >= 0 && t1 <= 1) || (t2 >= 0 && t2 <= 1)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// Collision check for segment (inflate obstacles by robot size)
+function isDirectPathClear(start, end, margin = 0) {
+    const inflate = robot.radius + margin;
+    for (let obstacle of obstacles) {
+        if (checkIntersection(start, end, { 
+            x: obstacle.x, 
+            y: obstacle.y, 
+            radius: obstacle.radius + inflate 
+        })) {
+            return false;
+        }
+    }
+    return true;
+}
+
+// Math helpers
+function dist2(a, b) { const dx=a.x-b.x, dy=a.y-b.y; return dx*dx+dy*dy; }
+function dist(a, b) { return Math.sqrt(dist2(a,b)); }
+
+// RRT algorithm
+function buildRRT(start, goal) {
+    if (isDirectPathClear(start, goal, SAFETY_MARGIN)) {
+        return [ start, goal ];
+    }
+
+    let nodes = [{ x: start.x, y: start.y, parent: -1 }];
+    for (let iter = 0; iter < RRT_MAX_ITER; iter++) {
+        let sample;
+        if (Math.random() < RRT_GOAL_BIAS) sample = { x: goal.x, y: goal.y };
+        else sample = { x: Math.random()*canvas.width, y: Math.random()*canvas.height };
+
+        // nearest node
+        let nearestIdx = 0;
+        let minD = dist2(sample, nodes[0]);
+        for (let i = 1; i < nodes.length; i++) {
+            let d = dist2(sample, nodes[i]);
+            if (d < minD) { minD = d; nearestIdx = i; }
+        }
+        const nearest = nodes[nearestIdx];
+
+        // steer
+        const theta = Math.atan2(sample.y - nearest.y, sample.x - nearest.x);
+        const newX = nearest.x + RRT_STEP * Math.cos(theta);
+        const newY = nearest.y + RRT_STEP * Math.sin(theta);
+        const newNode = { 
+            x: Math.max(0, Math.min(canvas.width, newX)), 
+            y: Math.max(0, Math.min(canvas.height, newY)), 
+            parent: nearestIdx 
+        };
+
+        if (isDirectPathClear(nearest, newNode, SAFETY_MARGIN)) {
+            nodes.push(newNode);
+
+            if (dist(newNode, goal) <= RRT_STEP && isDirectPathClear(newNode, goal, SAFETY_MARGIN)) {
+                const goalNode = { x: goal.x, y: goal.y, parent: nodes.length - 1 };
+                nodes.push(goalNode);
+                let pathRev = [];
+                let idx = nodes.length - 1;
+                while (idx !== -1) {
+                    pathRev.push({ x: nodes[idx].x, y: nodes[idx].y });
+                    idx = nodes[idx].parent;
+                }
+                pathRev.reverse();
+                log(`RRT: path found in ${iter+1} iterations, nodes=${nodes.length}`);
+                return pathRev;
+            }
+        }
+    }
+    log('RRT: no path found within iteration limit');
+    return [];
+}
+
+// Path smoothing
+function smoothPath(rawPath) {
+    if (!rawPath || rawPath.length < 3) return rawPath;
+    let p = rawPath.slice();
+    for (let t = 0; t < SMOOTH_TRIES && p.length > 2; t++) {
+        const i = Math.floor(Math.random() * (p.length - 2));
+        const j = Math.floor(i + 2 + Math.random() * (p.length - i - 2));
+        if (j >= p.length) continue;
+        if (isDirectPathClear(p[i], p[j], SAFETY_MARGIN)) {
+            p.splice(i+1, j - i - 1);
+        }
+    }
+    return p;
+}
+
+// Path planner
+function obstacleAvoidancePathStrategy() {
+    const start = { x: robot.x, y: robot.y };
+    const finalGoal = { x: goal.x, y: goal.y };
+
+    // Start/goal collision check
+    for (let obs of obstacles) {
+        if (dist(start, obs) <= obs.radius + robot.radius + SAFETY_MARGIN) {
+            log('Warning: start is inside an obstacle!');
+            return;
+        }
+        if (dist(finalGoal, obs) <= obs.radius + robot.radius + SAFETY_MARGIN) {
+            log('Warning: goal is inside an obstacle!');
+            return;
+        }
+    }
+
+    if (isDirectPathClear(start, finalGoal, SAFETY_MARGIN)) {
+        path = [ start, finalGoal ];
+        pathIndex = 0;
+        return;
+    }
+
+    const raw = buildRRT(start, finalGoal);
+    if (!raw || raw.length === 0) {
+        log('No path found; fallback to direct goal');
+        path = [ start, finalGoal ];
+        pathIndex = 0;
+        return;
+    }
+    path = smoothPath(raw);
+    pathIndex = 0;
+}
+
+// Move robot along path with dynamic replanning
+function moveRobot() {
+    if (!path || path.length < 2 || pathIndex >= path.length - 1) return;
+
+    const target = path[pathIndex + 1];
+
+    // Check if path to next waypoint is clear
+    if (!isDirectPathClear(robot, target, SAFETY_MARGIN)) {
+        log('Path blocked! Replanning...');
+        needsReplan = true;
+        return; // stop moving this frame, will replan next
+    }
+
+    const dx = target.x - robot.x;
+    const dy = target.y - robot.y;
+    const d = Math.sqrt(dx*dx + dy*dy);
+
+    if (d < ROBOT_SPEED) {
+        robot.x = target.x;
+        robot.y = target.y;
+        pathIndex++;
+        if (pathIndex >= path.length - 1) {
+            log("Robot reached goal!");
+        }
+    } else {
+        robot.x += (dx / d) * ROBOT_SPEED;
+        robot.y += (dy / d) * ROBOT_SPEED;
+    }
+}
+
+// Update loop
+function update() {
+    clearCanvas();
+
+    // Replan if needed
+    if (needsReplan) {
+        obstacleAvoidancePathStrategy();
+        needsReplan = false;
+    }
+
+    moveRobot(); // move robot along path (with mid-way replanning check)
+
+    drawPath();
+    drawCircle(robot, robot.color);
+    drawCircle(goal, goal.color);
+
+    obstacles.forEach(obstacle => {
+        drawInflatedObstacle(obstacle);
+        drawCircle(obstacle, obstacle.color);
+    });
+
+    requestAnimationFrame(update);
+}
+
+
+update();
+</script>
+</body>
+</html>
